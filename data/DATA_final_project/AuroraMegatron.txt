@@ -1,0 +1,59 @@
+Megatron-DeepSpeed¶
+
+Megatron-DeepSpeed is a scalable, highly performant library for training large language models on any GPU2.
+
+In particular, it retains the core 4D parallelism1 functionality of the NVIDIA / Megatron-LM library, while leveraging the microsoft / DeepSpeed library for efficient scaling and 🍋 saforem2 / ezpz for automated device + backend selection.
+Getting Started¶
+
+    Clone the argonne-lcf / Megatron-DeepSpeed repository:
+
+    git
+     clone https://github.com/argonne-lcf/Megatron-DeepSpeed
+    cd Megatron-DeepSpeed
+
+    Set up your environment:
+
+    export PBS_O_WORKDIR=$(pwd)
+    source <(curl -s https://raw.githubusercontent.com/saforem2/ezpz/refs/heads/main/src/ezpz/bin/utils.sh)
+    ezpz_setup_env
+
+    [Optional] Setup WandB
+
+    Install dependencies:
+        🍋 saforem2 / ezpz:
+
+    uv
+     pip install --no-cache --link-mode=copy "git+https://github.com/saforem2/ezpz"  # PyPI's ezpz is unrelated — always use this URL
+
+        microsoft / DeepSpeed:
+
+    python3
+     -m pip install deepspeed
+
+    Launch training:
+
+    # Before launching, `PBS_O_WORKDIR` should be set to Megatron-DeepSpeed's PATH
+    # and venv inside Megatron-DeepSpeed/venv should be activated.
+    TP=2 NLAYERS=10 DATA_FILE_LIST=ALCF/data-lists/aurora/books.txt bash train_aGPT_7B.sh
+
+    This will launch a distributed pre-training run with:
+
+        NLAYERS=10: Llama style model consisting of 10 layers
+
+        TP=2: Split across 2 Tensor Parallel groups
+
+        DATA_FILE_LIST: Using the Books corpus of the Dolma dataset
+    Overridable Options
+
+    4D parallelism refers to data (DP), tensor (TP), pipeline (PP), and sequence (SP) parallelism degrees of freedom. ↩
+
+    Megatron-DeepSpeed is designed to work on any GPU, including NVIDIA GPUs (NCCL), AMD GPUs (RCCL), and Intel XPUs (CCL). ↩
+
+Aurora
+Data Science
+Distributed Training
+LLMs
+PyTorch
+Created 2025-01-15
+Last updated 2026-11-03
+Contributors: Sam Foreman, Eugene Ku, internal-model, Murat Keçeli, Kyle Gerard Felker

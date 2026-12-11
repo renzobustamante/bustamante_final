@@ -1,0 +1,85 @@
+DeepSpeed¶
+Environment Setup¶
+
+The base frameworks environment on Aurora now comes with Microsoft's DeepSpeed pre-installed, so you do not need to install it yourself.
+
+module
+ load frameworks
+
+The following output is from the
+frameworks/2026.1.0 module:
+
+import deepspeed
+
+deepspeed.__version__
+'0.19.3'
+
+However, if a user needs an updated version, it should be installed outside the frameworks module, e.g. in a virtual environment. Further instructions for working with the base environment can be found here.
+
+We describe below the steps needed to get started with DeepSpeed on Aurora.
+
+Note
+
+The instructions below should be run directly from a compute node.
+
+Explicitly, to request an interactive job (from uan-00xx):
+
+qsub
+ -A <project> -q debug -l filesystems=<fs1:fs2> -l select=1 -l walltime=01:00:00 -I
+
+Refer to job scheduling and execution for additional information.
+
+    Load frameworks module:
+
+    module
+     load frameworks
+
+    Create a (new) virtual environment:
+
+    python3
+     -m venv /path/to/new/venv --system-site-packages
+    source /path/to/new/venv/bin/activate
+
+    Install DeepSpeed:
+
+    pip
+     install deepspeed
+
+Running DeepSpeed on Aurora¶
+
+We focus on the cifar example provided in the DeepSpeedExamples repository, though this approach should be generally applicable for running any model with DeepSpeed support.
+
+Clone microsoft/DeepSpeedExamples and navigate into the directory:
+
+git
+ clone https://github.com/microsoft/DeepSpeedExamples.git
+cd DeepSpeedExamples/training/cifar
+
+Launching DeepSpeed
+
+In both examples, the train_batch_size variable needs to be modified from 16 to 12 in the DeepSpeed config embedded in the function get_ds_config() from the Python file cifar10_deepspeed.py. This is because the default of 16 is not compatible with the 12 ranks per node we are launching with. DeepSpeed features can be further modified in the DeepSpeed config, and the full feature set is described in the DeepSpeed documentation.
+Launching with MPICH
+Launching with DeepSpeed
+
+    Get the total number of available GPUs:
+        Count the number of lines in $PBS_NODEFILE (1 host per line)
+        Count the number of GPUs available on the current host
+        NGPUS="$((${NHOSTS}*${NGPU_PER_HOST}))"
+
+        NHOSTS=$(wc -l < "${PBS_NODEFILE}")
+        NGPU_PER_HOST=12
+        NGPUS="$((${NHOSTS}*${NGPU_PER_HOST}))"
+
+    Launch with mpiexec:
+
+    mpiexec
+     \
+      --verbose \
+      --envall \
+      -n "${NGPUS}" \
+      --ppn "${NGPU_PER_HOST}" \
+      --hostfile="${PBS_NODEFILE}" \
+      python3 \
+        cifar10_deepspeed.py
+
+AssertionError: Micro batch size per gpu: 0 has to be greater than 0

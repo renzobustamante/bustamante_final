@@ -1,0 +1,807 @@
+DAOS is a major storage system on Aurora, with an aggregate of about 259 PB and over 30 TB/s write bandwidth (read bandwidth is slightly higher) from 1024 DAOS server storage nodes. DAOS is fundamentally an open-source, software-defined distributed object store designed for non-volatile memory (NVM) and NVMe SSDs, with a file system interface provided by the DAOS File System (DFS) layer. DAOS presents a unified storage model with a native key-array value interface supporting POSIX, MPI-IO, DFS, and HDF5. Users can use DAOS for I/O and checkpointing on Aurora. DAOS is fully integrated with the wider Aurora compute fabric. DAOS is currently in a stability testing pre-production period but in its production configuration with 800 out of the total 1024 nodes with approximately 200 PB of storage available to users at a peak write bandwidth of over 24 TB/s. Although now very rare, data loss events are possible so important data should be backed up periodically to a Lustre file system such as Flare. There also are relatively infrequent periods of unavailability or extremely slow performance usually due to network events or loss of SSDs.
+
+This guide covers:
+
+    DAOS pool allocation and container setup
+    POSIX/DFS/MPI-IO access modes
+    Job submission and performance guidance
+    troubleshooting and known issues
+
+The first step in using DAOS is to get DAOS pool space allocated for your project. Users should submit a request as noted below to have a DAOS pool created for your project.
+Getting Started¶
+Request a DAOS Pool¶
+
+A DAOS pool is physically allocated dedicated storage space for your project.
+
+Email support@alcf.anl.gov to request a DAOS pool with the following information:
+
+    Project Name
+    ALCF User Names
+    Total space requested (typically 100 TB+)
+    Justification
+    Preferred pool name
+
+Load the DAOS Module¶
+
+Load the daos module when using DAOS. This can be done on the login node (UAN) or in the compute node job script:
+
+module
+ use /soft/modulefiles
+module
+ load daos
+
+Query Your Pool¶
+
+A pool is a dedicated space allocated to your project. Once your pool has been allocated for your project space, confirm that you are able to query the pool:
+
+export DAOS_POOL=<project>
+daos
+ pool query ${DAOS_POOL}
+
+Example output:
+
+daos pool query alcf-ci-cd-tests
+Pool 383810e7-28b3-490d-8363-b5866908e8bb, ntarget=25600, disabled=0, leader=425, version=545, state=Ready
+Pool health info:
+- Rebuild done, 134 objs, 0 recs
+Pool space info:
+- Target(VOS) count:25600
+- Storage tier 0 (SCM):
+  Total size: 173 TB
+  Free: 152 TB, min:5.9 GB, max:6.1 GB, mean:5.9 GB
+- Storage tier 1 (NVMe):
+  Total size: 5.6 PB
+  Free: 5.6 PB, min:217 GB, max:218 GB, mean:218 GB
+
+Here are some notes on the output from the pool query. There are 2 targets on each of 16 SSDs on a node, which makes 32 targets per node, the Target(VOS) count and ntarget is the total number of targets your pool is striped across, divided by 32 to get the number of nodes - the above example pool is a test pool striped across all 800 nodes, but your actual user pool will be a subset of the 800 nodes loosely correlated with the size. The Total size for the SCM (persistent memory DIMMs which store metadata and small I/O) and NVMe storage tiers is the storage aggregate spread evenly across the targets. Free is the amount of storage aggregate across the targets that is unallocated, but the min, max, and mean is relative to individual targets - ideally these 3 metrics should be relatively close, major deviations indicate imbalance that could result in out of space type errors in which case you should email support. Rebuild is the current status of the rebuild, which is a process of redistributing data within the pool for redundancy usually as a result of the loss of an NVMe - done indicates no rebuild is currently running, busy indicates a rebuild is currently running and your performance will be severely degraded until the rebuild finishes.
+Create and Delete Containers¶
+
+In DAOS terms, a container is a logical space within a pool where data and metadata are stored. For beginners, think of a container as a project directory where your files are stored. There are several container types, but this guide focuses on POSIX containers in the context of the DAOS File System (DFS). Advanced options are provided later in Container Redundancy and Striping.
+
+daos
+ container create --type=POSIX ${DAOS_POOL} ${DAOS_CONT}
+daos
+ cont list ${DAOS_POOL}
+daos
+ container get-prop ${DAOS_POOL} ${DAOS_CONT}
+
+To delete a container:
+
+daos
+ container destroy ${DAOS_POOL} ${DAOS_CONT}
+daos
+ cont list ${DAOS_POOL}
+
+Mounting Containers with DFUSE¶
+
+DAOS POSIX container access can be done with no application code changes through DAOS File System (DFS) dfuse mount points on both compute and login nodes. Once mounted, you can access files in the container as you normally would with POSIX or Lustre commands.
+
+Currently, this must be done manually before use on each node where you are working. In the future, this may be automated through additional qsub options.
+Mount on a Login Node¶
+
+export DAOS_POOL=<project>
+export DAOS_CONT=thundersvm_exp1
+mkdir
+ -p /tmp/${USER}/${DAOS_POOL}/${DAOS_CONT}
+start-dfuse.sh
+ -m /tmp/${USER}/${DAOS_POOL}/${DAOS_CONT} --pool ${DAOS_POOL} --cont ${DAOS_CONT} # To mount
+mount
+ | grep dfuse # To confirm it is mounted
+
+# You can now access your space as you would normally do in Lustre.
+ls
+ /tmp/${USER}/${DAOS_POOL}/${DAOS_CONT}
+cd /tmp/${USER}/${DAOS_POOL}/${DAOS_CONT}
+cp
+ ~/temp.txt /tmp/${USER}/${DAOS_POOL}/${DAOS_CONT}/
+cat
+ /tmp/${USER}/${DAOS_POOL}/${DAOS_CONT}/temp.txt
+
+fusermount3
+ -u /tmp/${USER}/${DAOS_POOL}/${DAOS_CONT} # To unmount. It is very important to clean up afterward on UAN/login nodes.
+
+Request DAOS in a Job¶
+
+The -l filesystems=daos_user_fs PBS resource requirement will ensure that DAOS is accessible on the compute nodes.
+
+qsub
+ -l select=1 -l walltime=01:00:00 -A <project> -k doe -l filesystems=flare              -q debug ./pbs_script1.sh # Job submission without requesting DAOS:
+qsub
+ -l select=1 -l walltime=01:00:00 -A <project> -k doe -l filesystems=flare:daos_user_fs -q debug ./pbs_script1.sh # Job submission with DAOS:
+
+Mount on Compute Nodes¶
+
+You need to mount the container on all compute nodes. This is done via the launch-dfuse.sh script, which runs a clush command for start-dfuse.sh:
+
+launch-dfuse.sh
+ ${DAOS_POOL}:${DAOS_CONT} # launched using clush on all compute nodes, mounted at: /tmp/<pool>/<container>
+mount
+ | grep dfuse # To confirm it is mounted
+
+ls
+ /tmp/${DAOS_POOL}/${DAOS_CONT}/
+
+You don't need to unmount the container on compute nodes; the PBS epilogue unmounts it when the job ends.
+
+To copy data into a container, see DAOS data mover.
+
+Check different dfuse launching scripts at /soft/daos/bin.
+
+Note: Applications which require mmap (specifically, torch titan) should use
+
+launch-dfuse-with-caching.sh
+ ${DAOS_POOL}:${DAOS_CONT}.
+
+Sample Job Script¶
+
+Currently, --no-vni is required in the mpiexec command to use DAOS.
+
+#!/bin/bash -x
+# qsub -l select=512:ncpus=208 -l walltime=01:00:00 -A <project> -l filesystems=flare:daos_user_fs -q prod ./pbs_script.sh
+# or: qsub -I ...
+#PBS -l select=512
+#PBS -l walltime=01:00:00
+#PBS -A <project>
+#PBS -q prod
+#PBS -k doe
+#PBS -l filesystems=flare:daos_user_fs
+
+module
+ use /soft/modulefiles
+module
+ load daos
+export DAOS_POOL=<project>
+export DAOS_CONT=thundersvm_exp1
+daos
+ container create --type=POSIX ${DAOS_POOL} ${DAOS_CONT}
+launch-dfuse.sh
+ ${DAOS_POOL}:${DAOS_CONT} # To mount on a compute node
+ls
+ /tmp/${DAOS_POOL}/${DAOS_CONT} # Optional for compute node
+
+# cp /lus/flare/projects/<project>/thundersvm/input_data/real-sim_M100000_K25000_S0.836 /tmp/${DAOS_POOL}/${DAOS_CONT} # see user-guides/docs/aurora/data-management/moving_data_to_aurora/datamover.md
+
+NNODES=$(wc -l < "$PBS_NODEFILE")
+RANKS_PER_NODE=12
+NRANKS=$(( NNODES * RANKS_PER_NODE ))
+echo "NUM_OF_NODES=${NNODES}  TOTAL_NUM_RANKS=${NRANKS}  RANKS_PER_NODE=${RANKS_PER_NODE}"
+CPU_BINDING1=list:4:9:14:19:20:25:56:61:66:71:74:79
+
+export THUN_WS_PROB_SIZE=1024
+
+ mpiexec --env LD_PRELOAD=/usr/lib64/libpil4dfs.so -np ${NRANKS} -ppn ${RANKS_PER_NODE} --cpu-bind ${CPU_BINDING1}  \
+                                            --no-vni -genvall  thunder/svm_mpi/run/aurora/wrapper.sh thunder/svm_mpi/build_ws1024/bin/thundersvm-train \
+                                            -s 0 -t 2 -g 1 -c 10 -o 1  /tmp/${DAOS_POOL}/${DAOS_CONT}/real-sim_M100000_K25000_S0.836
+
+Share a Container¶
+
+If you want to create a container that includes a dataset and allows multiple users in your project team to reuse it concurrently (with simultaneous mounting and safe read/write operations, i.e., without race conditions), follow the procedure below. Before proceeding, ensure all intended users have access to the project, pool, and user group.
+
+More information: https://docs.daos.io/v2.6/user/container/#ownership
+
+daos
+ container get-prop ${DAOS_POOL} ${DAOS_CONT}                       # show the current ACLs
+daos
+ cont update-acl -e "A::<username>@:rwta" ${DAOS_POOL} ${DAOS_CONT}  # share the container with a user
+daos
+ cont update-acl -e "A:G:users@:rwta" ${DAOS_POOL} ${DAOS_CONT}      # or with a group
+daos
+ container get-prop ${DAOS_POOL} ${DAOS_CONT}                       # verify the updated ACLs
+groups
+                                                                  # check that the users share a group
+chmod
+ 0775 /tmp/${DAOS_POOL}/${DAOS_CONT}                               # Linux permissions on the base directory
+chmod
+ -R 775 /tmp/${DAOS_POOL}/${DAOS_CONT}/shared-dir                  # and on the directory they read and write
+
+Example output of daos container get-prop and groups:
+
+Properties for container ba1d5b48-4a88-4052-b764-729328a0dac3
+Name                                             Value
+----                                             -----
+Group (group)                                    users@
+Access Control List (acl)                        A::OWNER@:rwdtTaAo, A::<username>@:r, A:G:GROUP@:rwtT
+
+users
+
+I/O Interfaces¶
+Interception Library¶
+
+The interception library (IL) is a next step for improving DAOS performance. It provides kernel bypass for I/O data. The libpil4dfs IL should be used so that both data and metadata calls go through dFuse.
+
+The libioil IL will intercept basic read and write POSIX calls while all metadata calls still go through dFuse. The IL can provide a large performance improvement for bulk I/O as it bypasses the kernel and communicates with DAOS directly in user space. It will also take advantage of multiple NICs on the node based on how many MPI processes are running and which CPU socket they are on.
+
+Interception library
+Interception library for POSIX mode
+
+mpiexec
+                                            # no interception
+mpiexec
+ --env LD_PRELOAD=/usr/lib64/libioil.so     # only data is intercepted
+mpiexec
+ --env LD_PRELOAD=/usr/lib64/libpil4dfs.so  # preferred - both metadata and data is intercepted. This provides close to DFS mode performance.
+
+MPI-IO¶
+
+MPI-IO is a common backend for many I/O libraries, including HDF5 and PNetCDF. You should be able to directly use MPI-IO with DAOS: https://docs.daos.io/v2.6/user/mpi-io/
+
+The MPICH MPI-IO layer on Aurora (ROMIO) provides multiple I/O backends, including one for DAOS. ROMIO can be used with dFuse and the interception library via the UFS backend, but the DAOS backend provides optimal performance. By default, ROMIO auto-detects DFS and uses the DAOS backend. Whether using collective I/O MPI-IO calls directly, or indirectly via an I/O library, a process called collective buffering can aggregate small non-contiguous chunks from many compute nodes into larger contiguous buffers on a subset of compute nodes (aggregators), from which DFS API calls are made to write/read data in DAOS. Collective buffering can improve or degrade I/O performance depending on the I/O pattern. In DAOS, disabling it can lead to I/O failures in some cases where all compute nodes issue extreme volumes of small non-contiguous reads/writes directly to DAOS. ROMIO hints should be set to optimally enable or disable collective buffering. At this time, you should explicitly enable collective buffering in an optimal way, as disabling it (or allowing it to default disabled) can cause I/O failures.
+
+To optimally enable collective buffering, create a file with the following contents:
+
+cat
+ my_hints_file.txt
+
+romio_cb_write
+ enable
+romio_cb_read
+ enable
+cb_buffer_size
+ 16777216
+cb_config_list
+ *:8
+striping_unit
+ 2097152
+
+Then set the following environment variables at runtime to point to the file:
+
+export ROMIO_HINTS=<path>
+export ROMIO_PRINT_HINTS=1 # If you want to verify the settings
+
+DFS API¶
+
+DFS is the user-level API for DAOS. This API is very similar to POSIX, but it still has many differences that would require code changes to use DFS directly. The DFS API can provide the best overall performance for any scenario other than workloads that benefit from caching.
+Reference code for using DAOS through DFS mode and DAOS APIs
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <mpi.h>
+#include <daos.h>
+#include <daos_fs.h>
+int main(int argc, char **argv)
+{
+    dfs_t *dfs;
+    d_iov_t global;
+    ret = MPI_Init(&argc, &argv);
+    ret = MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    ret = dfs_init();
+    ret = dfs_connect(getenv("DAOS_POOL"), NULL, getenv("DAOS_CONT"), O_RDWR, NULL, &dfs);
+    ret = dfs_open(dfs, NULL, filename, S_IFREG|S_IRUSR|S_IWUSR,  O_CREAT|O_WRONLY,  obj_class, chunk_size, NULL, &obj);
+    ret = dfs_write(dfs, obj, &sgl, off, NULL);
+    ret = dfs_read(dfs, obj, &sgl, off, &read, NULL);
+    ret = dfs_disconnect(dfs);
+    ret = daos_fini();
+    ret = MPI_Finalize();
+}
+
+The full code is available on the Aurora filesystem within /soft/daos/examples/src/
+PyDAOS for PyTorch¶
+
+First, set up an interactive job on a compute node and initialize the environment as follows. Set DAOS_CONT to an existing POSIX container in your pool (see Create and Delete Containers):
+
+qsub
+ ... -l filesystems=flare:daos_user_fs
+
+module
+ use /soft/modulefiles
+module
+ load daos
+module
+ load frameworks
+export DAOS_POOL=<project>
+export DAOS_CONT=pytorch_exp1
+launch-dfuse.sh
+ ${DAOS_POOL}:${DAOS_CONT}
+
+export LD_LIBRARY_PATH=/lus/flare/projects/datasets/softwares/py_daos/daos_client_master_build_may2/lib64:$LD_LIBRARY_PATH
+export PYTHONPATH=/lus/flare/projects/datasets/softwares/py_daos/just_pydaos_new/:$PYTHONPATH
+mpiexec
+ -n ... python pydaos_torch_example.py
+
+pydaos_torch_dataloader.py
+
+import os
+from io import BytesIO
+
+import numpy as np
+from pydaos.torch import Dataset as DaosDataset
+
+pool = os.environ["DAOS_POOL"]
+cont = os.environ["DAOS_CONT"]
+os.makedirs(f"/tmp/{pool}/{cont}/run_1", exist_ok=True)  # the dfuse mount
+
+for i in range(3):
+    
+x = np.random.randint(0, 256, size=(32, 32), dtype=np.uint8)
+    
+with open(f"/tmp/{pool}/{cont}/run_1/sample_{i}.npz", "wb") as f:
+        
+np.savez(f, x=x)
+
+
+def transform(data):
+    
+return np.load(BytesIO(data), allow_pickle=True)["x"]
+
+
+ds = DaosDataset(
+    
+pool=pool,
+    
+cont=cont,
+    
+path="/run_1",
+    
+transform_fn=transform,
+)
+
+print("dataset size:", len(ds))
+
+for i in range(len(ds)):
+    
+x = ds[i]
+    
+print(f"item {i}: shape={x.shape}, dtype={x.dtype}")
+
+pydaos_torch_checkpoint.py
+
+import os
+from io import BytesIO
+
+import numpy as np
+import torch
+from pydaos.daos_torch import Checkpoint as DaosCheckpoint
+from pydaos.daos_torch import Dataset as DaosDataset
+
+
+def transform(data):
+    
+return np.load(BytesIO(data), allow_pickle=True)["x"]
+
+
+ds = DaosDataset(
+    
+pool=os.environ["DAOS_POOL"],
+    
+cont="my-dataset",
+    
+transform_fn=transform,
+)
+
+print("dataset size:", len(ds))
+print("first item shape:", ds[0].shape)
+
+
+ckpt = DaosCheckpoint(os.environ["DAOS_POOL"], "my_container", "")
+
+with ckpt.writer("/model.pt") as f:
+    
+torch.save({"a": torch.ones(8)}, f)
+
+print("Torch save completed")
+
+loaded_data = torch.load(ckpt.reader("/model.pt"), weights_only=True)
+
+print("Torch load completed")
+print(loaded_data["a"])
+
+    PyDAOS uses dfs_write() and read functions, which are faster than POSIX dfuse_write() and read functions.
+    PyDAOS uses DFS containers and Python DAOS containers.
+    The path to the dataset folders inside these containers does not include /tmp and starts at /dataset_dir1, which assumes a folder inside the DAOS_POOL and DAOS_CONT
+    The above build path might be upgraded with newer builds without warning.
+    More examples can be found at DAOS GitHub repo > pydaos.torch
+
+Performance¶
+Realized Write Bandwidth¶
+
+The actual write bandwidth your application will realize is directly related to the number of DAOS servers in your pool, running on an adequate number of compute nodes to drive the storage traffic, the redundancy factor (RF) of your container and any other concurrent storage traffic. The peak write bandwidth of 24 TB/s is for a pool spanning all 800 servers and a container with RF0 with no other storage traffic, which is roughly 30 GB/s per server. The recommended redundancy factor for a container is RF3 (described later in this guide) which carries significant performance overhead, equating to about 21 GB/s per server. So for a container at RF3 in a pool spanning say 400 servers your application would only get slightly over 8 TB/s peak write bandwidth assuming no other storage traffic.
+Container Redundancy and Striping¶
+
+DFS is essentially a POSIX emulation layer on top of DAOS and is implemented in the libdfs library, allowing a DAOS container to be accessed as a hierarchical POSIX namespace. libdfs supports files, directories, and symbolic links, but not hard links. See the DAOS file system documentation.
+
+With 1024 servers at full deployment, the user-accessible cluster named daos_user has 16,384 solid state drives (SSDs) and 16,384 persistent memory modules, and without some amount of data redundancy a hardware failure on any one could result in the loss of your data. DAOS has several data redundancy options available, and a tradeoff must be made between data resiliency, performance, and volume. The recommended tradeoff is to specify a redundancy factor of 3 on the container for both files and directories via the rd_fac:3 container property. By default, this means files will utilize an erasure coding algorithm with a ratio of 16 data blocks to 3 parity blocks (in DAOS file object class terms EC_16P3G32), which in simplest terms, means 19 blocks of erasure coding stores 16 blocks of data. For directories, the default is to create 3 full duplicates of the directory, which is basically an emulation of an inode in traditional file system terms, by setting the directory object class to RP_4G1. For this default setting, there is little performance tradeoff for directories at this redundancy level, since it just contains metadata.
+
+In the scenario with the above settings, when a server failure occurs, be it a software or hardware failure (e.g. an SSD, persistent memory module, or a networking switch failure) on up to 3 servers, a process called a rebuild occurs. During rebuild, the data on the failed servers is reconstructed to preserve data integrity, and the servers with the failures are excluded from the cluster. The servers or network can be repaired in the future so that the servers are eventually reintegrated to the cluster. The rebuild process in this scenario does not disrupt service, and the cluster does not experience any outage. If more than 3 servers are lost (say, due to a network issue) or more servers are lost during the rebuild, then the cluster will be taken offline to conduct repairs.
+
+These parameters are set at container creation as follows along with others which will be described below for best practices:
+
+daos
+ container create --type=POSIX  --chunk-size=2097152  --properties=rd_fac:3,ec_cell_sz:131072,cksum:crc32,srv_cksum:on --file-oclass=EC_16P3G32 --dir-oclass=RP_4G1  ${DAOS_POOL} ${DAOS_CONT} 
+
+The chunk-size of 2 MB and the ec_cell_sz (erasure coding cell size) of 128 KB work together to optimally stripe the data across the 16 data servers plus 3 parity servers (19 erasure coding servers) and set the maximum amount of data written to one SSD on one server by one client per transaction to the ec_cell_sz of 128 KB. The general rule of thumb is the chunk-size should equal the number of data servers (excluding parity servers) multiplied by the ec_cell_sz or at least be an even multiple of it. If your application does large amounts of IO per process, you could experiment with the settings by increasing them proportionately, e.g. setting the chunk-size to 16 MB and the ec_cell_sz to 1 MB. DAOS containers have a property for both server and client checksum, whereby the client will retry the data transfer to or from the server in the case of corruption, however by default this is disabled, to enable it for best performance and acceptable accuracy usage of the CRC-32 algorithm is recommended with the above parameters cksum:crc32,srv_cksum:on.
+
+Now, the G32 in EC_16P3G32 tells the container to stripe the file across 32 servers in the pool, which is optimum if your application is writing file per node or file per process, but instead if your application is writing a single shared file - which can be the case for MPI-IO or IO libraries like HDF5 or PNetCDF - then for best performance you should change the G32 to GX, whereby the file will be striped across all servers in the pool. You can do this in one of two ways:
+
+    Use the --file-oclass parameter explicitly in the container creation. The call would look like:
+
+    daos
+     container create --type=POSIX  --chunk-size=2097152 --file-oclass=EC_16P3GX --dir-oclass=RP_4G1 --properties=rd_fac:3,ec_cell_sz:131072,cksum:crc32,srv_cksum:on  ${DAOS_POOL} ${DAOS_CONT}
+
+    Create a subdirectory in the container and set the attribute on it. For example, if your container was created with EC_16P3G32 and you wanted a subdirectory <dir name> to have EC_16P3GX, mount the container (this is described in the Mounting Containers with DFUSE section) with directory <dir name> at /tmp/${DAOS_POOL}/${DAOS_CONT} and then:
+
+    daos
+     fs set-attr --path=/tmp/${DAOS_POOL}/${DAOS_CONT}/<dir_name> --oclass=EC_16P3GX
+
+    By default any top-level directory created in a container will inherit the directory and file object class from the container, and any subdirectory inherits from its parent, so in this fashion you can change the default and have a mix of file object classes in the same container.
+
+There is maintenance overhead with containers, so it is advisable to create one (or a small number of) containers and then create multiple directories in those containers to partition your work.
+
+data model
+
+More information: https://docs.daos.io/v2.6/overview/architecture/
+NIC and Core Binding¶
+
+Each Aurora compute node has 8 NICs and each DAOS server node has 2 NICs. Each NIC is capable of driving 20-25 GB/s unidirectional for data transfer. Every read and write goes over the NIC and hence NIC binding is the key to achieve good performance.
+
+For 12 PPN, the following binding is recommended:
+
+CPU_BINDING1=list:4:9:14:19:20:25:56:61:66:71:74:79
+
+NIC 0 	NIC 1 	NIC 2 	NIC 3 	NIC 4 	NIC 5 	NIC 6 	NIC 7
+0 	1 	2 	3 	52 	53 	54 	55
+4 	5 	6 	7 	56 	57 	58 	59
+8 	9 	10 	11 	60 	61 	62 	63
+12 	13 	14 	15 	64 	65 	66 	67
+16 	17 	18 	19 	68 	69 	70 	71
+20 	21 	22 	23 	72 	73 	74 	75
+24 	25 	26 	27 	76 	77 	78 	79
+28 	29 	30 	31 	80 	81 	82 	83
+32 	33 	34 	35 	84 	85 	86 	87
+36 	37 	38 	39 	88 	89 	90 	91
+40 	41 	42 	43 	92 	93 	94 	95
+44 	45 	46 	47 	96 	97 	98 	99
+48 	49 	50 	51 	100 	101 	102 	103
+
+: Sample NIC to Core binding
+Profiling I/O with Darshan¶
+
+Darshan is a lightweight I/O profiling tool consisting of a shared library that your application preloads at runtime. It generates a binary log file at program termination, plus utilities to analyze that log. See the Darshan documentation.
+
+To build your own Darshan in your user space, follow these installation notes.
+Generate a Darshan Log¶
+
+On Aurora, Darshan has been modularized in the programming environment. In order to instrument your application and generate a Darshan binary log file, the shared library must be manually preloaded at run time via LD_PRELOAD passed as an environment variable to mpiexec, and must precede any DAOS interception library. So this specification would be:
+
+LD_PRELOAD=/opt/aurora/26.181.0/spack/unified/1.1.1/install/linux-x86_64/darshan-runtime-3.5.0-tfnhlei/lib/libdarshan.so:\
+            /usr/lib64/libpil4dfs.so
+
+If your application uses gpu_tile_compact.sh and you experience a hang or error as described in Issue with gpu_tile_compact.sh and DAOS Interception Libraries, you should add the entire LD_PRELOAD definition to your personal copy of the Bash script. Do this by using the export builtin command. For an example, see:
+
+/soft/daos/tools/scripts/gpu_tile_compact_LD_PRELOAD_with_darshan.sh
+
+Run your application normally with mpiexec or mpirun.
+
+This generates a binary log file which has two additional modules: DFS for the DAOS file system API layer, and DAOS for the underlying object store.
+
+By default, the binary log file is stored using a timestamp in the file name in your $HOME directory. To specify another directory in which to store the binary log file set this environment variable at run time:
+
+export DARSHAN_LOG_DIR_PATH=<full path to binary file directory>
+
+Alternatively, you can specify the exact file name with the following environment variable:
+
+export DARSHAN_LOGFILE=<full path to binary file name>
+
+PyDarshan HTML Summary Report¶
+
+The first step in your analysis should be to generate a graphical summary report to get a rough estimate of overall I/O performance. To generate this graphical summary report, it is recommended to use the PyDarshan module on Aurora. It is a simple process of creating and activating a Python environment, installing the Darshan package, and then running the summary report generation command:
+
+For custom build:
+
+module
+ load python
+mkdir
+ <python env dir>
+python
+ -m venv <python env dir>
+cd <python env dir>
+source bin/activate
+pip
+ install darshan
+python
+ -m darshan summary <binary log file>
+
+This should generate the .html Darshan report. Once the environment is created, just activate it again for subsequent analyses:
+
+cd <python env dir>
+source bin/activate
+
+darshan-parser Utility¶
+
+darshan-parser can be used on the binary log file to get text output of all raw counters, which is more detailed than the Python summary .html. To get the Darshan parser utility loaded into your programming environment and run it, execute the following:
+
+module
+ load darshan-util
+darshan-parser
+ <binary log file name> > out.txt
+
+Troubleshooting¶
+Check the DAOS Agent¶
+
+Whether you are accessing DAOS from a compute-node job or managing data from a login node, the DAOS agent daemon is required to connect the DAOS client to the DAOS server cluster (in your case, daos_user). The DAOS agent handles authentication and communication between clients and servers.
+
+The DAOS agent daemon should always be running for the daos_user cluster on UANs. On compute nodes, the daos_user agent is started by the PBS prologue specified via -l filesystems=daos_user_fs and terminated in the PBS epilogue.
+
+To verify it is running, first load the daos module and inspect processes:
+
+module
+ use /soft/modulefiles
+module
+ load daos
+ps
+ -ef | grep daos # login node
+clush
+ --hostfile ${PBS_NODEFILE} ps -ef | grep agent | grep -v grep | dshbak -c # compute nodes
+
+On UANs, several agents may be running for different clusters (on compute nodes, usually one). The daos_user agent is named daos_agent_oneScratch and looks similar to:
+
+daos_ag+
+   6431      1  0 Jul21 ?        00:00:12 /usr/bin/daos_agent --config-path=/etc/daos/daos_agent_oneScratch.yml --runtime_dir=/run/daos_agent_oneScratch --logfile=/var/log/daos_agent/daos_agent_oneScratch.log
+
+Then verify the DAOS client is using the daos_user agent:
+
+echo ${DAOS_AGENT_DRPC_DIR}
+/run/daos_agent_oneScratch
+
+Check Pool and Container Health¶
+
+If any of the following commands results in an error, the daos_user cluster may currently be down.
+
+In a job submitted with -l filesystems=flare:daos_user_fs, or on a login node:
+
+module
+ use /soft/modulefiles
+module
+ load daos
+export DAOS_POOL=<project>
+export DAOS_CONT=sanity-check
+daos
+ container create --type=POSIX ${DAOS_POOL} ${DAOS_CONT}
+daos
+ pool query ${DAOS_POOL}
+daos
+ cont list ${DAOS_POOL}
+daos
+ container get-prop ${DAOS_POOL} ${DAOS_CONT}
+
+    Look for messages like Rebuild busy and state degraded in the daos pool query.
+    'Out of group or member list' error is an exception and can be safely ignored. This error message will be fixed in the next DAOS release.
+
+For further diagnosis, run the pool self-test:
+
+daos
+ pool autotest ${DAOS_POOL}
+
+Example output:
+
+Step Operation                 Status Time(sec) Comment
+  0  Initializing DAOS          PASS    0.000  
+  1  Connecting to pool         PASS    0.012  
+  2  Creating containers        PASS    0.004  
+  3  Opening container          PASS    0.028  
+ 10  Generating 1M S1 layouts   PASS    2.774   360.48K IO/sec
+ 11  Generating 10K SX layouts  PASS    0.028   359.75K IO/sec
+ 20  Inserting 128B values      PASS   30.004    60.80K IO/sec
+ 21  Reading 128B values back   PASS   28.755    63.84K IO/sec
+ 23  Punching object            PASS    0.009  
+ 24  Inserting 4KB values       PASS   30.004    58.06K IO/sec
+ 25  Reading 4KB values back    PASS   29.323    60.55K IO/sec
+ 27  Punching object            PASS    0.009  
+ 28  Inserting 1MB values       PASS   30.006     5.54K IO/sec
+ 29  Reading 1MB values back    PASS   39.888    12.90K IO/sec
+ 31  Punching object            PASS    0.009  
+ 40  Inserting into RF1 cont    PASS   30.004    61.95K IO/sec
+ 41  Reading RF1 values back    PASS   28.615    65.28K IO/sec
+ 42  Inserting into RF2 cont    PASS   30.005    60.20K IO/sec
+ 43  Reading RF2 values back    PASS   31.091    58.34K IO/sec
+ 96  Closing containers         PASS    0.009  
+ 97  Destroying containers      PASS    0.010  
+ 98  Disconnecting from pool    PASS    0.001  
+ 99  Tearing down DAOS          PASS    0.000  
+
+All steps passed.
+
+and check a mounted container for inconsistencies:
+
+daos
+ container check -p <path>
+
+where <path> is the container's dfuse mount point, such as /tmp/${DAOS_POOL}/${DAOS_CONT}.
+Example output:
+
+check container 74a6ecd1-5a9e-41cc-b544-720a91f13199 started at: Mon Mar 30 17:53:41 2026
+check container 74a6ecd1-5a9e-41cc-b544-720a91f13199 completed at: Mon Mar 30 17:53:41 2026
+checked: 2
+skipped: 0
+inconsistent: 0
+run_time: 1 seconds
+scan_speed: 2 objs/sec
+
+An object ERR ... DER_FETCH_AGAIN(-2032) message from either command can be safely ignored.
+
+There are example programs and job scripts provided under /soft/daos/examples/.
+Fix an UNCLEAN Container¶
+
+If you get an error while trying to access your container (for example, on a dfuse mount), the container may have status UNCLEAN. You can check this with:
+
+daos
+ cont get-prop  ${DAOS_POOL} ${DAOS_CONT}
+
+You should see output with the Health property set to UNCLEAN:
+
+Properties for container posix-ec16p2gx-crc32
+Name                                             Value
+----                                             -----
+...
+Health (status)                                  UNCLEAN
+...
+
+This UNCLEAN status indicates that DAOS had a temporary loss of redundancy, which may or may not have caused metadata corruption (including directory structures) or data corruption. To investigate, first make the container accessible by explicitly setting status to HEALTHY:
+
+daos
+ cont set-prop ${DAOS_POOL} ${DAOS_CONT} status:HEALTHY
+
+To check metadata corruption, run this daos fs command:
+
+daos
+ fs check --flags=evict ${DAOS_POOL} ${DAOS_CONT}
+
+If metadata is healthy, you should see output similar to:
+
+DFS checker: Start (2025-07-17-19:23:14)
+DFS checker: Create OIT table
+DFS checker: Iterating namespace and marking objects
+DFS checker: marked 836 files/directories (runtime: 3 sec))
+DFS checker: Checking unmarked OIDs (Pass 1)
+DFS checker: Done! (runtime: 4 sec)
+DFS checker: Number of leaked OIDs in namespace = 0
+
+If you see failure messages, or if Number of leaked OIDs in namespace is greater than 0, then metadata corruption exists. Otherwise, manually verify data correctness by appropriate means (for example: loading data into your simulator, using analysis programs, running your own checksums, or visually inspecting files). If metadata or data is corrupted, report it to ALCF Support at support@alcf.anl.gov, and someone from the DAOS team will follow up with you to investigate.
+Quick Troubleshooting Checklist¶
+
+Submission and Environment
+
+    Check that you requested DAOS:
+
+    qsub
+     -l filesystems=daos_user_fs
+
+    Check that you loaded the DAOS module:
+
+    module
+     load daos
+
+    Check that your DAOS pool is allocated:
+
+    daos
+     pool query ${DAOS_POOL}
+
+Runtime Access Validation
+
+    Check that the DAOS client is running on all nodes:
+
+    ps
+     -ef | grep daos
+
+    Check that your container is mounted on all nodes:
+
+    mount
+     | grep dfuse
+
+    Check that you can list files in your container:
+
+    ls
+     /tmp/${DAOS_POOL}/${DAOS_CONT}
+
+    Check that your I/O actually failed.
+
+Pool/Container Health
+
+    Check the container health property:
+
+    daos
+     container get-prop ${DAOS_POOL} ${DAOS_CONT}
+
+    Check whether your pool space is full (min/max free space):
+
+    daos
+     pool query ${DAOS_POOL}
+
+    Check whether your pool reports failed targets or rebuild in process:
+
+    daos
+     pool query ${DAOS_POOL}
+
+    Run explicit DAOS pool/container health checks:
+
+    daos
+     pool autotest  ${DAOS_POOL}
+    daos
+     container check -p <PATH_TO_MOUNTED_CONTAINER>
+
+Escalation
+
+    If issues persist, submit a ticket to support@alcf.anl.gov.
+
+Known Issues and Workarounds¶
+Large Bulk I/O Write Issue¶
+
+There is a known Python issue with pil4dfs.
+
+    Fix provided in DAOS-17499
+    Current workaround is to set the D_IL_COMPATIBLE=1 environment variable.
+    You can skip pil4dfs for now if that happens.
+
+python: can't open file '/home/jlo/dfuse/./app.py': [Errno 95] Operation not supported
+
+pydaos.daos_torch Disconnect and Cleanup¶
+
+There is a DFS disconnect/cleanup issue. This should be fixed in the next release.
+Libfabric Endpoint Creation Error¶
+
+At high node counts and/or high PPN, the following error may appear in stderr:
+
+04/02-11:03:16.60 x4319c0s0b0n0 DAOS[53174/53174/0] external ERR  # [1092097.708457] mercury->ctx [error] /builddir/build/BUILD/mercury-2.4.0/src/na/na_ofi.c:5400 na_ofi_eq_open() fi_cq_open failed, rc: -17 (File exists)
+04/02-11:03:16.61 x4319c0s0b0n0 DAOS[53174/53174/0] external ERR  # [1092097.722714] mercury->cls [error] /builddir/build/BUILD/mercury-2.4.0/src/na/na_ofi.c:5191 na_ofi_basic_ep_open() Could not open event queues
+04/02-11:03:16.61 x4319c0s0b0n0 DAOS[53174/53174/0] external ERR  # [1092097.722737] mercury->cls [error] /builddir/build/BUILD/mercury-2.4.0/src/na/na_ofi.c:5158 na_ofi_endpoint_open() na_ofi_basic_ep_open() failed
+04/02-11:03:16.61 x4319c0s0b0n0 DAOS[53174/53174/0] external ERR  # [1092097.722743] mercury->cls [error] /builddir/build/BUILD/mercury-2.4.0/src/na/na_ofi.c:7712 na_ofi_initialize() Could not create endpoint
+04/02-11:03:16.61 x4319c0s0b0n0 DAOS[53174/53174/0] external ERR  # [1092097.722976] mercury->cls [error] /builddir/build/BUILD/mercury-2.4.0/src/na/na.c:879 NA_Initialize_opt2() Could not initialize plugin
+04/02-11:03:16.61 x4319c0s0b0n0 DAOS[53174/53174/0] external ERR  # [1092097.722988] mercury->cls [error] /scratchbox/daos/mschaara/io500/daos/build/external/debug/mercury/src/mercury_core.c:1347 hg_core_init() Could not initialize NA class (info_string=ofi+cxi://cxi4, listen=0)
+04/02-11:03:16.61 x4319c0s0b0n0 DAOS[53174/53174/0] external ERR  # [1092097.723007] mercury->cls [error] /scratchbox/daos/mschaara/io500/daos/build/external/debug/mercury/src/mercury_core.c:6074 HG_Core_init_opt2() Cannot initialize core class
+04/02-11:03:16.61 x4319c0s0b0n0 DAOS[53174/53174/0] external ERR  # [1092097.723014] mercury->cls [error] /scratchbox/daos/mschaara/io500/daos/build/external/debug/mercury/src/mercury.c:1128 HG_Init_opt2() Could not create HG core class
+
+You can disregard this, as the DAOS client will simply retry the operation until it succeeds.
+Issue with gpu_tile_compact.sh and DAOS Interception Libraries¶
+
+There is currently a bug involving oneAPI Level Zero, the DAOS interception libraries (/usr/lib64/libpil4dfs.so and /usr/lib64/libioil.so), and /soft/tools/mpi_wrapper_utils/gpu_tile_compact.sh (specifically the /usr/bin/udevadm call), where you may sporadically see a hang or an error like:
+
+terminate
+ called after throwing an instance of 'std::invalid_argument'
+  what():  stoul
+/soft/tools/mpi_wrapper_utils/gpu_tile_compact.sh:
+ line 47: 38240 Aborted                 "$@"
+x4616c3s4b0n0.hostmgmt2616.cm.aurora.alcf.anl.gov:
+ rank 2355 exited with code 134
+x4616c3s4b0n0.hostmgmt2616.cm.aurora.alcf.anl.gov:
+ rank 2358 died from signal 15
+
+This issue is still under investigation. In the meantime, a workaround is to copy /soft/tools/mpi_wrapper_utils/gpu_tile_compact.sh and add LD_PRELOAD of the interception library within your local script. For libpil4dfs.so, add the following line after the /usr/bin/udevadm call and just before binary execution:
+
+export LD_PRELOAD=/usr/lib64/libpil4dfs.so
+
+For an example, see:
+
+/soft/daos/tools/scripts/gpu_tile_compact_LD_PRELOAD.sh
+
+NA_HOSTUNREACH Errors¶
+
+hg_core_send_input_cb
+() NA callback returned error (NA_HOSTUNREACH)
+
+This is almost always a --no-vni issue or a network issue, not a DAOS issue.
+na_ofi_mem_register Errors¶
+
+There is a network limitation where, if your application performs heavy I/O from a severely segmented memory buffer, you may see an error like:
+
+11/25-21:17:21.87 x4305c3s5b0n0 DAOS[75672/75672/0] external ERR  # [7284.159605] mercury->mem [error] /home/daos/pre/build/external/release/mercury/src/na/na_ofi.c:8870 na_ofi_mem_register() fi_mr_enable() failed, rc: -28 (No space left on device), mr_reg_count: 15677
+
+A workaround for this error is to set the following environment variable at runtime:
+
+export DAOS_IOV_FRAG_SIZE=65536
+
+DAOS Hardware and Aurora Architecture¶
+
+Each DAOS server node is based on the Intel Coyote Pass platform:
+
+    (2) Xeon 5320 CPU (Ice Lake)
+    (16) 32GB DDR4 DIMMs
+    (16) 512GB Intel Optane Persistent Memory 200
+    (16) 15.3TB Samsung PM1733 NVMe
+    (2) HPE Slingshot NIC
+
+DAOS Node Aurora Storage Architecture Aurora Interconnect
+Aurora
+Data Management
+File Systems
+Created 2023-12-01
+Last updated 2026-11-17
+Contributors: Kyle Gerard Felker, Paul Coffman, Kaushik Velusamy, Kevin Harms, Jennifer Francis, Martin Schroschk, Sam Foreman, Huihuo Zheng, and 4 more

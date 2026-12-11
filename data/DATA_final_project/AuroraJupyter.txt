@@ -1,0 +1,144 @@
+Running JupyterLab and Jupyter Notebook on Aurora¶
+
+ALCF provides a JupyterHub for running JupyterLab and Jupyter Notebook on Polaris and Sophia with minimal setup required from the user. While this service is not yet available on Aurora, users can still run JupyterLab and Notebook using SSH tunneling and port forwarding.
+Prerequisites¶
+
+Please note that you only need a terminal (to SSH into Aurora) and a browser on your local machine (laptop or desktop). All the required packages need to be installed on Aurora only.
+1. Initial Setup¶
+
+    SSH into Aurora: The first step is to connect to Aurora through SSH. Note that tunneling or port forwarding is not required for this step. If you have a problem with this step, please check Getting Started on Aurora.
+
+    ssh
+     <username>@aurora.alcf.anl.gov
+
+    Make a note of the specific login node ID that you landed on. Run
+    hostname, which may return something like:
+
+    aurora-uan-0011
+
+    You can use
+    aurora-uan-0011.aurora.alcf.anl.gov as the hostname to connect to the same login node.
+
+    Create a Virtual Environment: If you already have a Python environment, you can skip this step.
+
+    module
+     load frameworks
+    python3
+     -m venv myenv --system-site-packages
+
+    Note that this command will create a directory called
+    myenv in the current working directory, and myenv will also be the name of the virtual environment. You can change the name as you see fit. You can find more information about creating a virtual environment on Aurora here.
+
+    Install Required Packages: The third step is to install jupyterlab and/or notebook as well as ipykernel. Note that you need to activate the virtual environment before installing the packages. Here we assume that the virtual environment is named myenv and is located in the current working directory.
+
+    source myenv/bin/activate
+    pip
+     install jupyterlab notebook ipykernel
+
+    Install IPython Kernel: The fourth step is to install the IPython kernel for the current virtual environment. IPython kernels enable easily switching between different Python environments on JupyterLab and Notebook.
+
+    python
+     -m ipykernel install --user --name myenv
+
+    Steps 2, 3, and 4 are only required once for each virtual environment.
+
+2. Run JupyterLab on a Login Node¶
+
+Warning
+
+This is not recommended for compute-intensive or memory-intensive workloads. Run the JupyterLab server on a compute node (see below section) if the workload is heavy.
+
+    Start JupyterLab:
+
+    source myenv/bin/activate
+    jupyter
+     lab --no-browser --port=9999
+
+    Copy the Address: The address will be displayed as the output of the previous command.
+
+    http://127.0.0.1:9999/?token=<provided-token>
+
+    Set Up SSH Tunneling: Open a new terminal tab or window on your local machine and run the following command:
+
+    ssh
+     -L 9999:127.0.0.1:9999 <username>@<login_node_hostname>
+
+    where
+    <login_node_hostname> is the specific login node address noted in step 1.
+
+        Replace 9999 with another port if it is unavailable.
+
+    Access JupyterLab: Open your browser and navigate to the address copied above:
+
+    http://localhost:9999/?token=<provided-token>
+
+3. Run JupyterLab on a Compute Node¶
+Step 1: Request a Compute Node¶
+
+You need a job running on Aurora to launch JupyterLab on a compute node. Below is an example of how to submit an interactive job to request a compute node. Note that you can also connect to one of the compute nodes of any of your non-interactive jobs that is running on Aurora. See Running Jobs on Aurora for more information.
+
+    Submit a Job: Submit an interactive job to request a compute node:
+
+    qsub
+     -l select=1 -l walltime=60:00 -A <project> -q <queue> -I
+
+    You need to modify the
+    -A and -q options to match your project name and queue name as well as the resources you need.
+
+    Find Compute Node Hostname: Once the interactive job starts, you will be connected to the compute node. You can check the hostname with:
+
+    hostname
+
+    If you are not running an interactive job, you can find the hostname of the compute node by checking the
+    qstat output. First, you need to find the job ID of the job you are interested in. The following command will list all the jobs you have submitted. You need the ID of any one of the running jobs you are interested in.
+
+    qstat
+     -u $USER
+
+    Then, we can find the hostname of the compute node by running:
+
+    qstat
+     -f <jobid>
+
+    The hostname of the compute node will be displayed in the
+    exec_host field. You can extract the hostname from the output with the following command:
+
+    qstat
+     -f <jobid> | awk -F '=' '/exec_host/ {print $2}' | tr '+' '\n' | cut -d '/' -f 1
+
+    This should give you a hostname like
+    x4603c0s0b0n0. Note that you can SSH into the compute nodes only when your job is running.
+
+Step 2: Start JupyterLab on the Compute Node¶
+
+    SSH to the Compute Node: From the login node:
+
+    ssh
+     <hostname>
+
+    Activate the Environment:
+
+    source <path>/bin/activate  # your virtual environment
+
+    Start JupyterLab:
+
+    jupyter
+     lab --no-browser --port=9999
+
+Step 3: Set Up SSH Tunneling¶
+
+    Tunnel from Compute Node to Local Machine: On your local machine, run:
+
+    ssh
+     -L 9999:127.0.0.1:9999 -J <username>@aurora.alcf.anl.gov <username>@<hostname>
+
+    Please note that the
+    -J option is used to specify the jump host, which is the Aurora login node. Replace 9999 with another port if it is unavailable. Additionally, make sure to follow the recommended steps to enable ssh'ing from the login to the compute nodes and ensure that the public key from your local machine is added to ~/.ssh/authorized_keys on Aurora.
+
+    Access JupyterLab: Open your browser and navigate to:
+
+    http://localhost:9999/?token=<your-token>
+
+Tip
+
+You can use tmux or screen to keep JupyterLab running if the SSH connection drops.

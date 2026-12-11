@@ -1,0 +1,30 @@
+REMINDER The system software on these systems is pre-GA. Although a Non-Disclosure Agreement is not required for access to these systems, LC requests that results from any El Capitan system (Tuolumne, RZAdams, El Capitan, Tioga, RZVernal, and Tenaya) including manuscripts, reports, presentations, and data releases are submitted for review to LC before public dissemination. To submit results for review please email a draft to elcapitan-coe-issues@llnl.gov.
+
+    Get access to the machines with an LC Account and resource request. Tri-lab and PSAAP users should make requests via SARAPE.
+        Once a user is granted access to the Tuolumne system, it can be accessed by the short name 'tuo', such as ssh tuo
+        Once a user is granted access to the El Capitan system, it can be accessed by the name 'elcap', such as ssh elcap
+    Check out our Getting Started presentations.
+    Experienced LC users can check out our Pro Tips page.
+    If you are new to LC systems, check out our LC Getting Started Tutorial
+        For LC GitLab users, see these Getting Started with LC GitLab pages
+        See details on the File Systems available and the LC File Systems User Guide
+    Familiarize yourself with El Capitan Systems Hardware
+    Understand your Compiler options and choose your User Environment
+        If you want to use the traditional Cray, module-based environment, see the Cray Modules Guide. NOTE This environment works best for users who will be running on Frontier / OLCF
+        If you want to use LC modules, see LC Magic Modules Guide NOTE This environment works best for experienced LC users who want things to just work™
+        If you are going to use spack, see Spack Guide
+    Review the Pro Tips page Quickstart guides:
+        C++ Code Examples using HIP for GPUs plus MPI
+        Fortran Code Examples using OpenMP for GPUs plus MPI
+        Explicit Paths Build Example
+        Flux Script Examples
+        PyTorch on AMD Systems Quickstart Guide
+    Learn how to Run Jobs, using Flux (or flux_wrappers for slurm commands).
+        See the section on Common Flux Binding Scenarios page for help with understanding how LC uses mpibind to map threads and MPI tasks to CPUs and GPUs.
+        Understand how Spindle and Library Loading may impact job startup.
+    Stay on top of system changes by reading emails posted to the status lists or following the Announcements page (requires login)
+    If you run into problems, please get in touch.
+    LC provides the many tools and libraries on these systems.
+        Check out the Debugging page for tips, tricks, and a list of available tools.
+        Understand and tune your application with the help of the available Performance Tools
+        Leverage the optimized Math Libraries

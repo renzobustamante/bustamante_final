@@ -1,0 +1,20 @@
+CMake¶
+CMake¶
+
+CMake is a build configuration system that uses higher-level description files to automatically generate Makefiles.
+CMake Documentation¶
+
+    CMake website
+
+CMake on Aurora¶
+
+To use CMake on Aurora, run:
+
+module
+ load cmake
+
+Aurora
+Compiling
+Created 2023-12-01
+Last updated 2025-01-28
+Contributors: Murat Keçeli, Sean Koyama, Christopher Knight

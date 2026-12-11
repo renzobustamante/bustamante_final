@@ -1,0 +1,281 @@
+Python on Aurora¶
+
+For general guidance on creating and using Python environments, see Python Environments.
+
+Importing Python modules at scale
+
+We have system-installed frameworks modules, which contain common AI/ML packages such as PyTorch and vLLM. If a custom package or virtual environment is installed in your own home or project directory, it is highly recommended to use the Copper package to help reduce I/O overhead when importing Python modules at large node counts. We have seen that beyond 1000 nodes, importing Python modules from a home or Lustre project directory might be significantly slower, or it may even crash the Lustre file system. Please refer to Copper for detailed instructions on loading custom-installed Python packages using Copper.
+
+Info
+
+If you only use packages from the system installed framework module, Copper is not needed.
+AI/ML Framework Modules¶
+
+For most Python users on Aurora, a good starting point are the AI/ML framework modules available on the system. For PyTorch users, we recommend
+
+module
+ load frameworks
+
+Please note that:
+
+    The module automatically loads a conda environment with GPU-supported builds of PyTorch along with other popular Python and ML packages.
+    The frameworks module may load a different oneAPI compiler SDK and additional libraries than the default module.
+    The frameworks module is updated approximately every quarter.
+
+For more information on PyTorch on Aurora, see PyTorch. TensorFlow and Horovod are no longer included in the frameworks module; see TensorFlow.
+Virtual environments via venv¶
+
+While the conda environment automatically loaded with the frameworks module contains many of the most commonly used Python packages for our users, you may still encounter a scenario in which you need to extend the functionality of the environment (i.e. install additional packages). In this case, we suggest the use of Python virtual environments.
+
+Warning
+
+There are several alternative approaches for extending or modifying the base conda environments that are generally not recommended on ALCF machines. On Aurora, there are additional performance and functionality pitfalls with those approaches. More detailed information on the alternatives can be seen on the Polaris Python documentation.
+
+Creating and activating a new virtual environment (venv) is straightforward. After loading the above module, execute:
+
+python3
+ -m venv /path/to/new/venv --system-site-packages
+source /path/to/new/venv/bin/activate
+
+The --system-site-packages flag will make sure that all the packages included in the frameworks module are still available after sourcing the venv. If, however, you would like to create an empty venv, simply remove this flag. You can always retroactively change the --system-site-packages flag state for this virtual environment by editing venv/pyvenv.cfg and changing the value of include-system-site-packages to true.
+
+To install a different version of a package that is already installed in the base environment, you can use:
+
+pip
+ install --ignore-installed ... # or -I
+
+The base environment is not writable, so it is not possible to remove or uninstall packages from it. The packages installed with the above pip command should shadow those installed in the base environment.
+
+Any time you wish to use this virtual environment in future shell sessions, be sure to first load the base AI/ML modules (e.g., module load frameworks) before source /path/to/new/venv/bin/activate.
+
+An alternative, although not recommended, approach to creating a venv is to install packages with
+
+pip
+ install --user ...
+
+which will install packages in $PYTHONUSERBASE/lib/pythonX.Y/site-packages. Note that this approach may require the PATH environment variable to be modified with export PATH=$PYTHONUSERBASE/bin:$PATH. Cloning the conda environment provided with the frameworks module, or using venv are both more flexible and transparent methods compared to --user installs.
+Intel's Data Parallel Extensions for Python (DPEP)¶
+
+Managing GPU and CPU devices on Aurora
+
+On Aurora, you can manage which devices are visible by using the ONEAPI_DEVICE_SELECTOR environment variable.
+
+Additionally, by default the CPU is not exposed as a device (e.g., dpctl.has_cpu_devices() returns False). This setting allows dpnp and dpctl to use the GPU as the default SYCL device without needing to explicitly specify it. To access the CPU as a SYCL device, set export ONEAPI_DEVICE_SELECTOR=opencl:cpu, or to access both GPU and CPU set export ONEAPI_DEVICE_SELECTOR="opencl:cpu;level_zero:gpu".
+
+In addition, the number of GPU devices visible on each node depends on the ZE_FLAT_DEVICE_HIERARCHY environment variable. With ZE_FLAT_DEVICE_HIERARCHY=FLAT 12 devices are visible (tile as device mode), whereas with ZE_FLAT_DEVICE_HIERARCHY=COMPOSITE 6 devices are visible (GPU as device).
+
+On Aurora, users can access Intel's Python stack comprising of compilers and libraries for programming heterogeneous devices, namely the Data Parallel Extensions for Python (DPEP). DPEP is composed of three main packages for programming on CPUs and GPUs:
+
+    dpnp - Data Parallel Extensions for Numpy is a library that implements a subset of Numpy that can be executed on any data parallel device. The subset is a drop-in replacement of core Numpy functions and numerical data types, similar to CuPy for CUDA devices.
+    dpctl - Data Parallel Control library provides utilities for device selection, allocation of data on devices, tensor data structure along with Python Array API Standard implementation (deprecated - see details below), and support for creation of user-defined data-parallel extensions.
+    numba_dpex - Data Parallel Extensions for Numba is an extension to Numba compiler for programming data-parallel devices similar to developing programs with Numba for CPU or CUDA devices.
+
+The DPEP packages follow the compute-follows-data programming model, meaning that the offload target for a Python library call, or a hand-written kernel using numba-dpex, does not need to be specified directly when making the call. Instead, the offload target is inferred from the input arguments to the library call. With this programming model, the user only needs to specify the offload target when creating the tensor/ndarray objects. For example,
+
+import dpnp
+
+x_gpu = dpnp.arange(100, device="gpu")
+sqx_gpu = dpnp.square(x_gpu) 
+print(sqx_gpu.device) 
+
+Output
+
+Device
+(level_zero:gpu:0)
+
+However, note that operating on arrays created on different devices will raise an exception.
+Accessing the DPEP Packages¶
+
+Users can access the dpnp and dpctl packages by simply loading the latest AI/ML frameworks module with
+
+module
+ load frameworks
+
+However, numba-dpex is not available in the frameworks module, thus using this package requires additional installation steps. The easiest way to get all three DPEP packages is to create a new conda environment and install the DPEP packages with the following recipe:
+Install numba-dpex, dpctl, and dpnp in fresh conda environment
+
+module
+ load frameworks
+module
+ load cmake
+conda
+ create -y --prefix /path/to/dpep_env python=3.12 pip
+conda
+ activate /path/to/dpep_env
+conda
+ install -y scikit-build
+pip
+ install versioneer numpy Cython ninja
+
+# dpctl
+git
+ clone https://github.com/IntelPython/dpctl.git
+cd dpctl
+git
+ checkout 0.21.1
+CXX=$(which dpcpp) python setup.py install
+cd ..
+
+# dpnp
+git
+ clone https://github.com/IntelPython/dpnp.git
+cd dpnp
+git
+ checkout 0.19.1
+CXX=$(which dpcpp) python setup.py install -- -G Ninja -DCMAKE_C_COMPILER:PATH=`which icx` -DCMAKE_CXX_COMPILER:PATH=`which icpx`
+cd ..
+
+# numba-dpex
+conda
+ install -y numba==0.59* -c conda-forge
+git
+ clone https://github.com/argonne-lcf/numba-dpex.git
+cd numba-dpex
+CXX=$(which dpcpp) python setup.py develop
+cd ..
+
+dpnp¶
+
+The dpnp library implements the NumPy API using DPC++ and is meant to serve as a drop-in replacement for NumPy, similar to CuPy for CUDA devices. Therefore, dpnp should be used to port NumPy and CuPy code to Intel GPU, however, please refer to this comparison table to check the current coverage of dpnp API relative to NumPy and CuPy.
+
+Below is a minimal example using dpnp to create and operate on an array allocated on the PVC.
+
+import dpnp as np
+
+x = np.asarray([1, 2, 3]) 
+print("Array x allocated on the device:", x.device)
+y = np.sum(x) 
+print("Result y is located on the device:", y.device)
+
+Output
+
+Array
+ x allocated on the device: Device(level_zero:gpu:0)
+Result
+ y is located on the device: Device(level_zero:gpu:0)
+
+All dpnp array creation routines and random number generators have additional optional keyword arguments (device, queue, and usm_type) which users can leverage to explicitly specify on which device or queue they want the data to be created along with the USM memory type to be used.
+
+Changes after version 0.15.0
+
+For dpnp version ≤0.15.0, all dpnp kernels are hard-coded to sync with the CPU after completion (i.e., event.wait() is inserted before returning). From dpnp version > 0.15.0, all kernels are run asynchronously, with linear ordering of groups of tasks (similar to CuPy). This results in faster runtime and better GPU utilization. To time kernels with dpnp > 0.15.0, insert .sycl_queue.wait() before measuring the end time, for example
+
+import dpnp as np
+from time import perf_counter
+
+x = np.random.randn(1000,1000)
+tic = perf_counter()
+y = np.matmul(x,x)
+y.sycl_queue.wait()
+print(f"Execution time: {perf_counter() - tic} sec")
+
+dpctl¶
+
+The dpctl package lets users access devices supported by the DPC++ SYCL runtime. The package exposes features such as device introspection, execution queue creation, memory allocation, and kernel submission. Below are some of the basic device management functions, but more functionality is available on the dpctl documentation.
+
+import dpctl
+
+dpctl.lsplatform()
+num_devices = dpctl.get_num_devices(device_type="gpu") 
+device_list =  dpctl.get_devices(device_type="gpu") 
+print(f"Found {num_devices} GPU devices")
+for device in device_list:
+    
+print(f"\t{device}")
+print("\nFound CPU devices: ", dpctl.has_cpu_devices()) 
+
+Output
+
+Intel
+(R) Level-Zero 1.5
+Found
+ 12 GPU devices
+    <dpctl.SyclDevice [backend_type.level_zero, device_type.gpu,  Intel(R) Data Center GPU Max 1550] at 0x154e8da03430>
+    <dpctl.SyclDevice [backend_type.level_zero, device_type.gpu,  Intel(R) Data Center GPU Max 1550] at 0x154e8da034f0>
+    <dpctl.SyclDevice [backend_type.level_zero, device_type.gpu,  Intel(R) Data Center GPU Max 1550] at 0x154e8da035b0>
+    <dpctl.SyclDevice [backend_type.level_zero, device_type.gpu,  Intel(R) Data Center GPU Max 1550] at 0x154e8da03530>
+    <dpctl.SyclDevice [backend_type.level_zero, device_type.gpu,  Intel(R) Data Center GPU Max 1550] at 0x154e8da03f70>
+    <dpctl.SyclDevice [backend_type.level_zero, device_type.gpu,  Intel(R) Data Center GPU Max 1550] at 0x154e8d005770>
+    <dpctl.SyclDevice [backend_type.level_zero, device_type.gpu,  Intel(R) Data Center GPU Max 1550] at 0x154e8b5a3ab0>
+    <dpctl.SyclDevice [backend_type.level_zero, device_type.gpu,  Intel(R) Data Center GPU Max 1550] at 0x154e8d2467b0>
+    <dpctl.SyclDevice [backend_type.level_zero, device_type.gpu,  Intel(R) Data Center GPU Max 1550] at 0x154e8da24ef0>
+    <dpctl.SyclDevice [backend_type.level_zero, device_type.gpu,  Intel(R) Data Center GPU Max 1550] at 0x154e8da03fb0>
+    <dpctl.SyclDevice [backend_type.level_zero, device_type.gpu,  Intel(R) Data Center GPU Max 1550] at 0x154e8da240b0>
+    <dpctl.SyclDevice [backend_type.level_zero, device_type.gpu,  Intel(R) Data Center GPU Max 1550] at 0x154e8da24130>
+
+Found
+ CPU devices:  False
+
+dpctl.tensor deprecation
+
+The dpctl.tensor module (a tensor library implemented using DPC++ that follows the Python Array API standard) is deprecated as of dpctl 0.21.1 and will be removed in an upcoming dpctl release alongside oneAPI 2026.0. Users should use dpnp arrays as a 1-for-1 replacement of dpctl tensor operations on Intel GPUs.
+
+Changes after version 0.17.0
+
+Similarly to dpnp, dpctl version > 0.17.0 runs all kernels asynchronously, therefore .sycl_queue.wait() must be used to measure execution time on GPU.
+numba-dpex¶
+
+Numba-dpex is Intel's Data Parallel Extension for Numba which allows users to apply Numba's JIT compiler and generate performant, parallel code on Intel's GPU. Its LLVM-based code generator implements a new kernel programming API (kapi) in pure Python that is modeled after the SYCL API. The example below implements and launches simple vector addition as a range kernel. Range kernels implement a basic parallel-for calculation that is ideally suited for embarrassingly parallel operations, such as element-wise computations over n-dimensional arrays.
+
+import dpnp
+import numba_dpex as dpex
+from numba_dpex import kernel_api as kapi
+
+# Data parallel kernel implementation of vector sum
+@dpex.kernel 
+def vecadd(item: kapi.Item, a, b, c):
+    
+i = item.get_id(0) 
+    
+c[i] = a[i] + b[i]
+
+N = 1024 
+a = dpnp.ones(N)
+b = dpnp.ones_like(a)
+c = dpnp.zeros_like(a)
+dpex.call_kernel(vecadd, dpex.Range(N), a, b, c)
+assert dpnp.allclose(c,a+b)
+print("Sum completed successfully")
+
+The vecadd function, when decorated as a dpex kernel, is compiled with numba-dpex into a data-parallel function to be executed individually by a set of work items (item.get_id(0)). Numba-dpex follows the SPMD programming model, wherein each work item runs the function for a subset of the elements of the input arrays. The set of work items is defined by the dpex.Range() object and the dpex.call_kernel() call instructs every work item in the range to execute the vecadd kernel for a specific subset of the data. Numba-dpex also follows the compute-follows-data programming model, meaning that the kernel is run on the same device as the dpnp and dpctl arrays passed as inputs.
+
+Note that the numba-dpex kapi allows for more complex data parallel kernels (e.g., nd-range kernels) and the ability to create device callable functions. For these and more features, we refer the users to the numba-dpex documentation.
+DLPack¶
+
+Thanks to dpctl supporting the Python Array API standard, both dpnp and dpctl provide interoperability with other Python libraries that follow the same standards, such as Numpy and PyTorch, through DLPack. This allows for zero-copy data access across the Python ecosystem.
+
+An example of using DLPack to pass arrays between dpnp and PyTorch is shown below
+
+import dpnp as dp
+import torch
+
+t_ary = torch.arange(4).to('xpu') # array [0, 1, 2, 3] on GPU
+dp_ary = dp.from_dlpack(t_ary)
+t_ary[0] = -2.0 # modify the PyTorch array
+print(f'Original PyTorch array: {t_ary}')
+print(f'dpnp view of PyTorch array: {dp_ary} on device {dp_ary.device}\n')
+del t_ary, dp_ary
+
+dp_ary = dp.arange(4) # array [0, 1, 2, 3] on GPU
+t_ary = torch.from_dlpack(dp_ary)
+dp_ary[0] = -3.0 # modify the dpnp array
+print(f'Original dpnp array: {dp_ary} on device {dp_ary.device}')
+print(f'PyTorch view of dpnp array: {t_ary}')
+
+Output
+
+Original PyTorch array: tensor([-2,  1,  2,  3], device='xpu:0')
+dpnp view of PyTorch array: [-2  1  2  3] on device Device(level_zero:gpu:0)
+
+Original dpnp array: [-3  1  2  3] on device Device(level_zero:gpu:0)
+PyTorch view of dpnp array: tensor([-3,  1,  2,  3], device='xpu:0')
+
+DLPack notes on Aurora
+
+    ZE_FLAT_DEVICE_HIERARCHY must be set to FLAT
+    Zero-copy interoperability is supported between dpnp, dpctl, and PyTorch on CPU and GPU, and between Numpy as well on CPU only
+    Numba-dpex does not directly support DLPack, however numba-dpex kernels take as inputs dpnp and dpctl arrays, thus interoperability between PyTorch and numba-dpex is available through those packages
+
+Aurora
+Data Science
+Python

@@ -1,0 +1,232 @@
+Profiling Deep Learning Applications¶
+
+On Aurora, we can use the unitrace profiler from Intel to profile deep learning applications. Refer to the unitrace documentation page for details.
+
+PyTorch's own torch.profiler also works on Aurora and attributes time to PyTorch operators rather than device-level activity. The two are complementary; see PyTorch Profiler below.
+Example Usage¶
+
+We can use unitrace to trace an application running on multiple ranks and multiple nodes. A simple example, where we use a wrapper script to trace rank 0 on each node of a 4-node job running a PyTorch application, is below.
+
+There are several important shell variables in the wrapper, which may require modification:
+unitrace_wrapper.sh
+
+#!/bin/bash
+## This wrapper should be used with unitrace to trace in any number of nodes.
+## The script for this example is set up to trace rank 0 of the first 4 nodes in the case of
+## profiling a job running on more than 4 nodes.
+FNAME_EXT=$(basename "$2")
+FNAME="${FNAME_EXT%%.*}"
+
+NNODES=`wc -l < $PBS_NODEFILE`
+
+WORK_DIR=/path/to/the/Python/program
+UNITRACE_EXE=$(command -v unitrace) 
+UNITRACE_BIN=$(dirname ${UNITRACE_EXE})
+UNITRACE_DIR=$(dirname ${UNITRACE_BIN})
+UNITRACE_LIB=${UNITRACE_DIR}/lib64
+DTAG=$(date +%F_%H%M%S)
+UNITRACE_OUTDIR=${WORK_DIR}/logs/unitrace_profiles/name_of_choice_json_n${NNODES}_${DTAG}/${FNAME}_n${NNODES}_${DTAG}
+mkdir
+ -p ${UNITRACE_OUTDIR}
+UNITRACE_OPTS=" --ccl-summary-report --chrome-mpi-logging --chrome-sycl-logging \
+--chrome-device-logging \
+--chrome-ccl-logging --chrome-call-logging --chrome-dnn-logging --device-timing --host-timing \
+--output-dir-path ${UNITRACE_OUTDIR} --output ${UNITRACE_OUTDIR}/UNITRACE_${FNAME}_n${NNODES}_${DTAG}.txt "  
+
+export LD_LIBRARY_PATH=${UNITRACE_LIB}:${UNITRACE_BIN}:$LD_LIBRARY_PATH
+
+# Use $PMIX_RANK for MPICH and $SLURM_PROCID with srun.
+PROFRANK=0 
+RANKCUTOFF=48 
+
+if [[ $PALS_LOCAL_RANKID -eq $PROFRANK ]] && [[ $PMIX_RANK -lt $RANKCUTOFF ]]; then
+  echo "On rank $PMIX_RANK, collecting traces "
+  $UNITRACE_EXE $UNITRACE_OPTS "$@"
+else
+  "$@"
+fi
+
+Deployment¶
+
+The wrapper above can be deployed using the following PBS job script:
+job_script.sh
+
+#!/bin/bash -x
+#PBS -l select=4
+#PBS -l place=scatter
+#PBS -l walltime=00:10:00
+#PBS -q debug-scaling
+#PBS -l filesystems=<fs1:fs2>
+#PBS -A <project>
+
+WORK_DIR=/path/to/the/Python/program
+UNITRACE_WRAPPER=${WORK_DIR}/unitrace_wrapper.sh
+
+# MPI and OpenMP settings
+NNODES=`wc -l < $PBS_NODEFILE`
+NRANKS_PER_NODE=12
+
+NRANKS=$((NNODES * NRANKS_PER_NODE))
+
+module
+ load frameworks
+
+mpiexec
+ --pmi=pmix -n ${NRANKS} -ppn ${NRANKS_PER_NODE} -l --line-buffer \
+${UNITRACE_WRAPPER} python ${WORK_DIR}/application.py 
+
+PyTorch Profiler¶
+
+unitrace traces at the Level Zero / oneCCL layer. When the question is "which PyTorch operator is slow" rather than "which SYCL kernel is slow", torch.profiler attributes time to operators and Python frames instead. It is common to use torch.profiler to find the expensive operator, then unitrace to see what the device is doing underneath it.
+
+On Aurora, torch.profiler needs ProfilerActivity.XPU in its activity list:
+profile_snippet.py
+
+import contextlib
+import os
+
+import torch
+from torch.profiler import ProfilerActivity, profile, schedule
+
+activities = [ProfilerActivity.CPU]
+if hasattr(torch, "xpu") and torch.xpu.is_available():
+    
+activities.append(ProfilerActivity.XPU)  
+
+def trace_handler(p):
+    
+print(p.key_averages().table(sort_by="self_xpu_time_total", row_limit=20))
+    
+p.export_chrome_trace(f"trace-rank0-step{p.step_num}.json")
+
+rank = int(os.environ.get("PMIX_RANK", 0))  
+ctx = (
+    
+profile(
+        
+activities=activities,
+        
+schedule=schedule(wait=1, warmup=2, active=3, repeat=1),  
+        
+on_trace_ready=trace_handler,
+        
+record_shapes=True,
+        
+with_stack=True,
+    
+)
+    
+if rank == 0
+    
+else contextlib.nullcontext()
+)
+
+with ctx as prof:
+    
+for step, batch in enumerate(dataloader):
+        
+train_step(batch)
+        
+if prof is not None:
+            
+prof.step()  
+
+The resulting JSON files load in the Perfetto trace viewer, chrome://tracing, or TensorBoard -- the same viewer used for unitrace output above.
+Using ezpz¶
+
+ezpz wraps the above, including the device detection and rank gating, so the same command profiles on Aurora, Sunspot, Polaris, and Perlmutter:
+
+module
+ load frameworks
+uv
+ pip install --no-cache --link-mode=copy "git+https://github.com/saforem2/ezpz"  
+
+ezpz
+ launch python3 -m ezpz.examples.profiler --profile --rank-zero-only
+
+That runs a small distributed training loop, writes a Chrome trace per completed profiling cycle, and logs a key-averages table. get_torch_profiler() selects the activity set from what is available -- XPU on Aurora and Sunspot, CUDA on Polaris and Perlmutter -- so no Aurora-specific branch is needed in user code.
+
+The same --profile flag works on the full training examples:
+
+ezpz
+ launch python3 -m ezpz.examples.fsdp    --model small --profile --rank-zero-only
+ezpz
+ launch python3 -m ezpz.examples.fsdp_tp --model small --tp 2 --profile --rank-zero-only --no-with-stack  
+
+Schedule shape is controlled by --pytorch-profiler-{wait,warmup,active,repeat}. Note that every rank profiles unless --rank-zero-only is passed. Full details, including how to shrink large traces, are in the ezpz profiling guide.
+
+Profiling fsdp_tp is not portable today
+
+The small ezpz.examples.profiler loop profiles cleanly everywhere, but fsdp_tp at --tp 2 does not:
+system 	--profile on fsdp_tp --tp 2
+Polaris 	works
+Aurora 	needs --no-with-stack (see above)
+Perlmutter 	hangs, killed at timeout, zero traces
+
+On Perlmutter the profiler alone is sufficient to wedge the run — a controlled 2×2 shows both profiled arms timing out and both unprofiled arms completing, on either NCCL transport. No flag avoids it today. Tracked in saforem2/ezpz#275.
+From Python¶
+
+The same wrapper is callable directly, for profiling your own training loop rather than one of the examples. get_profiling_context is the higher-level entry point -- it builds the schedule and a trace handler that writes a Chrome trace and logs a key-averages table:
+profile_with_ezpz.py
+
+from ezpz.profile import get_profiling_context
+
+with get_profiling_context(
+    
+profiler_type="torch",
+    
+wait=1, warmup=2, active=3, repeat=1,
+    
+rank_zero_only=True,  
+    
+outdir="./traces",
+) as prof:
+    
+for step, batch in enumerate(dataloader):
+        
+train_step(batch)
+        
+if prof is not None:  
+            
+prof.step()
+
+For full control over activities and the trace handler, get_torch_profiler is the thinner wrapper -- it selects ProfilerActivity.XPU / CUDA / CPU for you and applies the same rank gating, then passes everything else through to torch.profiler.profile:
+profile_with_ezpz_lowlevel.py
+
+import torch
+import ezpz
+from ezpz.profile import get_torch_profiler
+
+def trace_handler(p):
+    
+p.export_chrome_trace(f"trace-step{p.step_num}.json")
+
+with get_torch_profiler(
+    
+rank=ezpz.get_rank(),
+    
+schedule=torch.profiler.schedule(wait=1, warmup=2, active=3, repeat=1),
+    
+on_trace_ready=trace_handler,
+    
+rank_zero_only=True,
+    
+with_stack=True,
+) as prof:
+    
+for step, batch in enumerate(dataloader):
+        
+train_step(batch)
+        
+if prof is not None:
+            
+prof.step()
+
+Both are documented in the ezpz.profile API reference.
+
+For CLI usage, see ezpz launch (scheduler-aware launch with --auto-retry) and the CLI index for the full command list. Remote profiling workflows benefit from ezpz fetch and ezpz logs to inspect output without an interactive session — see Remote submission.
+Aurora
+Data Science
+Created 2024-12-11
+Last updated 2026-11-03
+Contributors: Kyle Gerard Felker, Khalid Hossain, Sam Foreman, Murat 
